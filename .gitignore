@@ -1,2 +1,4 @@
-/target
-/pkg
+/txcript
+/txcript.exe
+/auth.json
+/conversations.jsonl

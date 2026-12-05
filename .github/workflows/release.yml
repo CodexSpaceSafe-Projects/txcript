@@ -1,122 +1,195 @@
-name: release
+name: Release
 
-# Publishes a version tag: the library to crates.io, the WASM package to npm,
-# CLI binaries for every target, and the GitHub Release with notes from the
-# CHANGELOG.md section. The release is created only after every publish
-# succeeded, so a release page never points at a package that isn't there.
-#
-# Tags come from prepare-release.yml. A hand-pushed `vX.Y.Z` tag works too,
-# as long as the manifests and changelog already carry that version.
-#
-# npm trusted publishing is bound to this filename. crates.io uses the
-# CARGO_REGISTRY_TOKEN secret.
 on:
   push:
     tags:
-      - "v*"
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: txcript-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify tag
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-    steps:
-      - uses: actions/checkout@v5
-      - name: Tag matches every manifest
-        id: v
-        run: |
-          set -eu
-          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "::error::run this on a version tag, got $GITHUB_REF"; exit 1 ;; esac
-          tag="${GITHUB_REF_NAME#v}"
-          cargo="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')"
-          cli="$(grep -m1 '^version = ' cli/Cargo.toml | sed -E 's/version = "(.*)"/\1/')"
-          npm="$(node -p "require('./package.json').version")"
-          echo "tag=$tag Cargo.toml=$cargo cli/Cargo.toml=$cli package.json=$npm"
-          for v in "$cargo" "$cli" "$npm"; do
-            [ "$tag" = "$v" ] || { echo "::error::tag $tag does not match every manifest"; exit 1; }
-          done
-          echo "version=$tag" >> "$GITHUB_OUTPUT"
-      - name: Changelog has this version
-        run: .github/scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > notes.md && cat notes.md
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-notes
-          path: notes.md
-
-  crates-io:
-    name: Publish to crates.io
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # Only the library goes to crates.io; the cli crate is publish = false.
-      - run: cargo publish --locked -p txcript
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-  npm:
-    name: Publish to npm
-    needs: verify
-    runs-on: ubuntu-latest
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      prerelease: ${{ steps.source.outputs.prerelease }}
+      commit: ${{ steps.source.outputs.commit }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen-cli@0.2.126
-      # The build script runs through Bun; npm still invokes the prepare
-      # lifecycle during publish, so Bun must be on PATH.
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm >= 11.5.1; Node 24 can bundle older.
-      - run: npm install -g npm@latest
-      - run: bun run build
-      - run: npm publish --access public --ignore-scripts
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-  binaries:
-    name: Build CLI binaries
-    needs: verify
-    uses: ./.github/workflows/build-binaries.yml
+      - name: Validate source and version
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=dev
+          prerelease=false
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=$GITHUB_REF_NAME
+            semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+            if [[ ! "$version" =~ $semver ]]; then
+              echo 'Expected tag vX.Y.Z with an optional SemVer prerelease suffix.' >&2
+              exit 1
+            fi
+            if [[ "$version" == *-* ]]; then
+              prerelease=true
+              IFS=. read -r -a identifiers <<< "${version#*-}"
+              for identifier in "${identifiers[@]}"; do
+                if [[ "$identifier" =~ ^0[0-9]+$ ]]; then
+                  echo 'Numeric prerelease identifiers must have no leading zeroes.' >&2
+                  exit 1
+                fi
+              done
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF_TYPE" != branch ]]; then
+            echo 'Expected a release tag or a manually selected branch.' >&2
+            exit 1
+          fi
+          commit=$(git rev-parse HEAD)
+          printf 'version=%s\nprerelease=%s\ncommit=%s\n' "$version" "$prerelease" "$commit" >> "$GITHUB_OUTPUT"
 
-  github-release:
-    name: Create GitHub Release
-    needs: [verify, crates-io, npm, binaries]
-    runs-on: ubuntu-latest
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          check-latest: false
+          cache: false
+
+      - name: Test and vet
+        run: |
+          go test ./...
+          go vet ./...
+
+      - name: Build platform archives
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: .github/scripts/build-release.sh "$VERSION" dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: txcript-${{ steps.source.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+      BUILD_COMMIT: ${{ needs.build.outputs.commit }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: artifacts
-      - name: Create release with notes and binaries
+          name: txcript-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Verify archives and SHA-256 manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=(
+            "txcript-$VERSION-linux-amd64.tar.gz"
+            "txcript-$VERSION-linux-arm64.tar.gz"
+            "txcript-$VERSION-darwin-amd64.tar.gz"
+            "txcript-$VERSION-darwin-arm64.tar.gz"
+            "txcript-$VERSION-windows-amd64.zip"
+            "txcript-$VERSION-windows-arm64.zip"
+          )
+          cd dist
+          shopt -s nullglob dotglob
+          files=(*)
+          [[ ${#files[@]} -eq 7 ]] || { echo 'Expected exactly six archives and SHA256SUMS.' >&2; exit 1; }
+          for file in "${archives[@]}" SHA256SUMS; do
+            [[ -f "$file" && ! -L "$file" ]] || { printf 'Missing regular asset %s\n' "$file" >&2; exit 1; }
+          done
+          mapfile -t checksums < SHA256SUMS
+          [[ ${#checksums[@]} -eq ${#archives[@]} ]] || { echo 'Unexpected SHA256SUMS entry count.' >&2; exit 1; }
+          checksum_line='^[a-f0-9]{64}  (.+)$'
+          listed=()
+          for line in "${checksums[@]}"; do
+            [[ "$line" =~ $checksum_line ]] || { echo 'Invalid SHA256SUMS entry.' >&2; exit 1; }
+            listed+=("${BASH_REMATCH[1]}")
+          done
+          diff -u <(printf '%s\n' "${archives[@]}" | sort) <(printf '%s\n' "${listed[@]}" | sort)
+          sha256sum --strict --check SHA256SUMS
+
+      - name: Publish verified draft release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          ls -R artifacts
-          gh release create "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --title "$GITHUB_REF_NAME" \
-            --notes-file artifacts/release-notes/notes.md \
-            artifacts/txcript-*/txcript-*
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/tags/$VERSION" && "$BUILD_COMMIT" =~ ^[a-f0-9]{40}$ ]] || {
+            echo 'Release ref or build commit does not match the tagged build.' >&2
+            exit 1
+          }
+          prerelease_flag=()
+          if [[ "$VERSION" == *-* && "$PRERELEASE" == true ]]; then
+            prerelease_flag=(--prerelease)
+          elif [[ "$VERSION" == *-* || "$PRERELEASE" != false ]]; then
+            echo 'The prerelease flag does not match the tag.' >&2
+            exit 1
+          fi
+
+          verify_tag() {
+            local remote_commit
+            remote_commit=$(gh api "repos/$GH_REPO/commits/tags/$VERSION" --jq .sha)
+            [[ "$remote_commit" == "$BUILD_COMMIT" ]] || {
+              echo 'The remote tag no longer identifies the built commit.' >&2
+              return 1
+            }
+          }
+          verify_tag
+
+          release_fields=tagName,isDraft,isPrerelease,assets
+          if release=$(gh release view "$VERSION" --json "$release_fields" 2>/dev/null); then
+            if jq -e '.isDraft == false' >/dev/null <<< "$release"; then
+              printf 'Release %s is already published.\n' "$VERSION"
+              exit 0
+            fi
+          else
+            gh release create "$VERSION" --verify-tag --target "$BUILD_COMMIT" --draft --generate-notes "${prerelease_flag[@]}"
+            release=$(gh release view "$VERSION" --json "$release_fields")
+          fi
+
+          cd dist
+          assets=(*)
+          asset_names=$(printf '%s\n' "${assets[@]}" | jq -R . | jq -cs 'sort')
+          jq -e --arg tag "$VERSION" --argjson pre "$PRERELEASE" --argjson names "$asset_names" '
+            .tagName == $tag and .isDraft and .isPrerelease == $pre and
+            all(.assets[]; .name as $name | $names | index($name) != null)
+          ' >/dev/null <<< "$release" || { echo 'Existing draft has an unexpected tag, prerelease flag, or asset.' >&2; exit 1; }
+
+          gh release upload "$VERSION" "${assets[@]}" --clobber
+          release=$(gh release view "$VERSION" --json "$release_fields")
+          jq -e --arg tag "$VERSION" --argjson pre "$PRERELEASE" --argjson names "$asset_names" '
+            .tagName == $tag and .isDraft and .isPrerelease == $pre and
+            ([.assets[].name] | sort) == $names and all(.assets[]; .state == "uploaded")
+          ' >/dev/null <<< "$release" || { echo 'Draft release assets are incomplete.' >&2; exit 1; }
+
+          verify_tag
+          gh release edit "$VERSION" --draft=false

@@ -1,166 +1,69 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
-    <img src="docs/assets/wordmark-light.svg" alt="txcript" width="600">
-  </picture>
-</p>
+# txcript
 
-<p align="center">Continue your conversation in another coding agent.</p>
+用 Codex CLI 的 ChatGPT 登录凭证读取该账户的 ChatGPT 聊天记录。项目只使用 Go 标准库，可用本机安装的 Go 工具链离线编译。
 
-<p align="center">
-  English | <a href="docs/translations/README.ja.md">日本語</a> | <a href="docs/translations/README.zh-CN.md">简体中文</a> | <a href="docs/translations/README.zh-TW.md">繁體中文</a> | <a href="docs/translations/README.ko.md">한국어</a> | <a href="docs/translations/README.de.md">Deutsch</a> | <a href="docs/translations/README.es.md">Español</a> | <a href="docs/translations/README.fr.md">Français</a> | <a href="docs/translations/README.it.md">Italiano</a> | <a href="docs/translations/README.pt-BR.md">Português (Brasil)</a> | <a href="docs/translations/README.ru.md">Русский</a> | <a href="docs/translations/README.mr.md">मराठी</a> | <a href="docs/translations/README.ta.md">தமிழ்</a>
-</p>
+## 下载与发布
 
-<p align="center">
-  <a href="https://crates.io/crates/txcript"><img src="https://img.shields.io/crates/v/txcript?logo=rust&color=4c71f2" alt="crates.io"></a>
-  <a href="https://www.npmjs.com/package/txcript"><img src="https://img.shields.io/npm/v/txcript?logo=npm&color=4c71f2" alt="npm"></a>
-  <a href="https://docs.rs/txcript"><img src="https://img.shields.io/docsrs/txcript?logo=docsdotrs" alt="docs.rs"></a>
-  <a href="https://github.com/skillsynchq/txcript/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/skillsynchq/txcript/ci.yml?branch=main&logo=github&label=ci" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-555" alt="License"></a>
-</p>
+每个版本提供 Linux、macOS 和 Windows 的 amd64、arm64 安装包，以及用于校验下载的 `SHA256SUMS`。解压后可运行 `txcript --version` 确认版本。 [GitHub Releases](https://github.com/CodexSpaceSafe-Projects/txcript/releases)
 
-txcript is a library for converting agent sessions. Start a conversation in Claude Code and continue it in Codex, carrying over messages, reasoning, and tool history where the target supports them.
-
-Build session search, viewers, and editors against one transcript model. txcript handles the agent-specific formats, with a Rust API, a JavaScript package, and a CLI.
-
-[Try the CLI](#try-the-cli) · [Use the library](#use-the-library) · [Supported agents](#supported-agents) · [Documentation](#documentation)
-
-<p align="center">
-  <img src="docs/assets/demo.gif" alt="An OpenCode session continued in Claude Code using txcript" width="680">
-</p>
-
-## Try the CLI
-
-Download a binary for macOS, Linux, or Windows from [Releases](https://github.com/skillsynchq/txcript/releases), or install from source with Rust 1.96 or newer:
+在要发布的提交上创建并推送 `vX.Y.Z` 标签，GitHub Actions 会测试代码、构建所有平台包，并在全部通过后发布对应的 Release。
 
 ```sh
-cargo install --git https://github.com/skillsynchq/txcript txcript-cli --locked
+git tag -a v0.15.1 -m "Release v0.15.1"
+git push origin v0.15.1
 ```
 
-Find a Claude Code session and continue it in Codex:
+## 本地编译
+
+使用 Go 1.22 或更新版本，在项目目录编译。
 
 ```sh
-txcript list --from claude_code
-txcript continue <session-id> --with codex
+GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off CGO_ENABLED=0 go build -o txcript .
 ```
 
-Use an ID from the list; an unambiguous prefix works too. txcript writes a new native session and launches Codex in the recorded working directory. The source session is kept. Have the target agent installed and signed in before continuing.
+## 登录
 
-Other ways to work with your sessions:
+在同一台机器运行 `codex login`，在浏览器中使用要读取聊天记录的 ChatGPT 账户登录。读取聊天记录需要此登录产生的账户凭证，OpenAI API Key 无法用于此流程。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
+
+`txcript` 从 `$CODEX_HOME/auth.json` 读取凭证，默认路径为 `~/.codex/auth.json`。如果 Codex 使用系统钥匙串，并且你的环境允许将凭证保存在文件中，可在 Codex 的 `config.toml` 中设置 `cli_auth_credentials_store = "file"`，然后重新运行 `codex login`。令牌过期后，用 Codex 刷新登录即可。 [凭证存储说明](https://learn.chatgpt.com/docs/auth#credential-storage)
+
+## 读取聊天记录
 
 ```sh
-txcript query "relay bug"                # search local session history
-txcript view <session-id>                # read a conversation in the terminal
-txcript crop <session-id>                # edit or trim history into a new copy
-txcript export <session-id> --out run.json
+./txcript list
+./txcript view 11111111-1111-4111-8111-111111111111
+./txcript export > conversations.jsonl
 ```
 
-Move `run.json` to another machine and continue it with `txcript continue ./run.json --with claude_code`. Bring the project files separately.
+- `list` 输出普通及已归档会话的去重摘要，格式为 JSON 数组。
+- `view` 使用列表中的会话 UUID 获取完整 JSON，保留消息分支和元数据。
+- `export` 逐条输出所有可列出的会话详情，每行一个 JSON 对象。以退出状态判断导出是否完成。
 
-Run `txcript mcp` to let an MCP client list, search, and read past sessions. Its tools are read-only. See the [CLI reference](docs/usage.md#cli) for filters, message ranges, and shell integration.
+数据写入标准输出，错误写入标准错误。原来的 `list --from chatgpt` 和 `view <UUID> --from chatgpt` 也可以使用。
 
-## Use the library
+客户端通过 Go 标准库向固定地址 `https://chatgpt.com` 发起只读 HTTPS 请求，验证服务器证书并拒绝重定向。读取依赖 ChatGPT 的私有网页接口。接口变更、账户权限、服务端对 HTTPS 客户端的限制或限流都可能影响访问。
 
-### Rust
+## 恢复导出
+
+如果上一次的输出保存在 `partial.jsonl`，可指定该文件继续导出。
 
 ```sh
-cargo add txcript
+./txcript export --resume-from partial.jsonl > conversations.jsonl
 ```
 
-Convert a Claude Code transcript into Codex's native format:
+程序以只读方式打开旧文件，并重新获取会话列表。它先写入旧文件中仍在列表里的完整记录，再获取缺失的会话，每个 UUID 只输出一次。复用的记录沿用上次下载时的内容。若中断时最后一行只写了一部分，程序会略过这条残缺记录并重新获取。请将输出重定向到另一个文件，Shell 会在程序启动前清空输出文件。
 
-```rust
-use txcript::harness::{claude_code::ClaudeCode, codex::Codex};
-use txcript::{TextCodec, convert};
+## 请求失败时
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let input = std::fs::read_to_string("session.jsonl")?;
-    let source = ClaudeCode::from_text(&input)?;
-    let target = convert::<ClaudeCode, Codex>(&source)?;
-    std::fs::write("rollout.jsonl", Codex::to_text(&target)?)?;
-    Ok(())
-}
-```
+- 对于临时网络故障、传输中断和 HTTP `408`、`429`、`500`、`502`、`503`、`504`，每次请求最多尝试三次。服务端提供 `Retry-After` 时，按其指定的秒数或 HTTP 日期等待。等待时间超过 30 秒时，程序停止并提示需要等待多久。
+- 收到 HTTP `401` 时，程序会重新读取一次本地 Codex 凭证。如果同一账户已获得新令牌，就用它再请求一次。若登录仍被拒绝，运行 `codex login` 后重试。
+- HTTP `403`、重定向和服务器证书错误会直接返回。如果分页反复返回同一页，程序会停止，重新运行命令可重新获取列表。
+- 批量导出时，单条会话返回 `404` 或 `410`，或详情超过 128 MiB，程序会跳过该条并继续。程序最终报告跳过数量和部分会话 ID，并以非零状态退出。响应 JSON、详情结构或会话 ID 异常可能表示接口发生变化，程序会停止，已写出的完整记录可用于续跑。若私有接口持续失败，可在 ChatGPT 设置中申请官方导出。 [ChatGPT 数据导出说明](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data)
 
-Use `Store` implementations to discover, load, and save sessions in an agent's own storage. Convert to `Transcript<Common>` to search, crop, or render conversations through the same API across agents. See the [Rust API](https://docs.rs/txcript) and [examples](docs/usage.md#rust-crate).
-
-### JavaScript
+## 测试
 
 ```sh
-npm install txcript
+GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test ./...
 ```
 
-```js
-import { convert } from "txcript";
-import { readFileSync, writeFileSync } from "node:fs";
-
-const input = readFileSync("session.jsonl", "utf8");
-const output = convert(input, "claude_code", "codex");
-writeFileSync("rollout.jsonl", output);
-```
-
-The package includes prebuilt WebAssembly for Node and Bun. It converts and searches session text in memory; your application handles files and storage. See the [JavaScript reference](docs/usage.md#npm-package).
-
-## Supported agents
-
-Each name links to its format documentation. Use the ID with `--from` and `--with`.
-
-| Agent | ID | Read from | Continue into |
-|---|---|:---:|:---:|
-| [Claude Code](docs/formats/claude-code.md) | `claude_code` | Yes | Yes |
-| [Codex](docs/formats/codex.md) | `codex` | Yes | Yes |
-| [OpenCode](docs/formats/opencode.md) | `opencode` | Yes | Yes |
-| [Cursor CLI](docs/formats/cursor.md) | `cursor` | Yes | Yes |
-| [Cursor desktop](docs/formats/cursor-desktop.md) | `cursor_desktop` | Yes | Yes |
-| [pi](docs/formats/pi.md) | `pi` | Yes | Yes |
-| [Campfire](docs/formats/campfire.md) | `campfire` | Yes | Yes |
-| [Cowork](docs/formats/cowork.md) | `cowork` | Yes | Yes |
-| [Grok CLI](docs/formats/grok.md) | `grok` | Yes | Yes |
-| [Grok Bot](docs/formats/grok-bot.md) | `grok_bot` | Yes | Via local gateway |
-| [fx](docs/formats/fx.md) | `fx` | Yes | Yes |
-| [Antigravity](docs/formats/antigravity.md) | `antigravity` | Yes | Yes |
-| [Hermes Agent](docs/formats/hermes.md) | `hermes` | Yes | No |
-| [Amp](docs/formats/amp.md) | `amp` | Yes | No |
-| [Cloud Cowork](docs/formats/cowork-remote.md) | `cowork_remote` | Live account | No |
-| [Claude Chat](docs/formats/claude-chat.md) | `claude_chat` | Live account | No |
-| [ChatGPT](docs/formats/chatgpt.md) | `chatgpt` | Live account | No |
-
-Local discovery skips the live accounts. Select `--from claude_chat`, `--from cowork_remote`, or `--from chatgpt` explicitly to read them. These sources use private web APIs and reuse an existing app login; requirements and limitations are in their linked docs.
-
-### Bring another agent
-
-An agent without a native adapter can emit [Simple](docs/formats/simple.md), txcript's interchange JSON. Save a document like this as `run.json`:
-
-```json
-{
-  "messages": [
-    { "role": "user", "content": "Find why the tests fail." },
-    { "role": "assistant", "content": "The test clock is using local time." }
-  ]
-}
-```
-
-```sh
-txcript continue ./run.json --with claude_code
-```
-
-Simple also represents reasoning, tool calls, results, images, and metadata. It is the format `txcript export` writes.
-
-## What carries over
-
-The common model represents messages, reasoning, tool calls and results, images, metadata, and token usage. What survives conversion depends on what the source records and the destination can represent. Agent-specific records and unsupported fields can be lost.
-
-Conversion carries conversation history. The destination supplies its own system instructions and tools, and project files must be available separately. Native load/save and conversion have different preservation guarantees; see each [format's caveats](docs/formats/README.md).
-
-## Documentation
-
-- [CLI reference](docs/usage.md#cli): commands, search, cropping, MCP, and shell integration.
-- [Rust API](https://docs.rs/txcript) and [JavaScript reference](docs/usage.md#npm-package).
-- [Transcript formats](docs/formats/README.md): storage layouts, mappings, and limitations, with sources and reverse-engineering notes.
-- [Development](docs/usage.md#development) and [test guide](tests/README.md).
-- [Contributing](CONTRIBUTING.md) · [Report a security vulnerability](SECURITY.md).
-- [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/skillsynchq/txcript/issues).
-
-## License
-
-[Apache-2.0](LICENSE)
+[Apache-2.0 许可证](LICENSE)
