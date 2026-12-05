@@ -13,6 +13,8 @@ git tag -a v0.15.1 -m "Release v0.15.1"
 git push origin v0.15.1
 ```
 
+如果已有的标签需要补跑，在 Actions 的 Release 工作流中从主分支选择运行，并填写 `release_tag`。补跑会构建该标签指向的提交。
+
 ## 本地编译
 
 使用 Go 1.22 或更新版本，在项目目录编译。

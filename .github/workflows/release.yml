@@ -6,11 +6,16 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing version tag to rebuild and publish, or leave blank to build the selected ref'
+        type: string
+        required: false
 
 permissions: {}
 
 concurrency:
-  group: txcript-release-${{ github.ref }}
+  group: txcript-release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -31,18 +36,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
           persist-credentials: false
 
       - name: Validate source and version
         id: source
         shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           version=dev
           prerelease=false
+          tag=$REQUESTED_TAG
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version=$GITHUB_REF_NAME
+            if [[ -n "$tag" && "$tag" != "$GITHUB_REF_NAME" ]]; then
+              echo 'The requested version differs from the selected tag.' >&2
+              exit 1
+            fi
+            tag=$GITHUB_REF_NAME
+          fi
+          if [[ -n "$tag" ]]; then
+            version=$tag
             semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
             if [[ ! "$version" =~ $semver ]]; then
               echo 'Expected tag vX.Y.Z with an optional SemVer prerelease suffix.' >&2
@@ -90,7 +105,7 @@ jobs:
           overwrite: true
 
   publish:
-    if: github.ref_type == 'tag'
+    if: needs.build.outputs.version != 'dev'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -101,6 +116,7 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
       PRERELEASE: ${{ needs.build.outputs.prerelease }}
       BUILD_COMMIT: ${{ needs.build.outputs.commit }}
+      REQUESTED_TAG: ${{ inputs.release_tag }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -143,7 +159,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == "refs/tags/$VERSION" && "$BUILD_COMMIT" =~ ^[a-f0-9]{40}$ ]] || {
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            release_tag=$GITHUB_REF_NAME
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            release_tag=$REQUESTED_TAG
+          else
+            exit 1
+          fi
+          [[ -n "$release_tag" && "$release_tag" == "$VERSION" && "$BUILD_COMMIT" =~ ^[a-f0-9]{40}$ ]] || {
             echo 'Release ref or build commit does not match the tagged build.' >&2
             exit 1
           }
@@ -156,9 +179,14 @@ jobs:
           fi
 
           verify_tag() {
-            local remote_commit
-            remote_commit=$(gh api "repos/$GH_REPO/commits/tags/$VERSION" --jq .sha)
-            [[ "$remote_commit" == "$BUILD_COMMIT" ]] || {
+            local object type sha
+            object=$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" --jq '.object | [.type, .sha] | @tsv')
+            read -r type sha <<< "$object"
+            if [[ "$type" == tag && "$sha" =~ ^[a-f0-9]{40}$ ]]; then
+              object=$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object | [.type, .sha] | @tsv')
+              read -r type sha <<< "$object"
+            fi
+            [[ "$type" == commit && "$sha" == "$BUILD_COMMIT" ]] || {
               echo 'The remote tag no longer identifies the built commit.' >&2
               return 1
             }
