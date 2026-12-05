@@ -200,7 +200,9 @@ jobs:
               exit 0
             fi
           else
-            gh release create "$VERSION" --verify-tag --target "$BUILD_COMMIT" --draft --generate-notes "${prerelease_flag[@]}"
+            # The verified tag already identifies the build commit. A target
+            # override can require workflow-write permission for older commits.
+            gh release create "$VERSION" --verify-tag --draft --generate-notes "${prerelease_flag[@]}"
             release=$(gh release view "$VERSION" --json "$release_fields")
           fi
 
