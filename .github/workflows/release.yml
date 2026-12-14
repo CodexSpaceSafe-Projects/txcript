@@ -104,9 +104,36 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  native-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          check-latest: false
+          cache: false
+      - name: Run regression tests on the native filesystem
+        run: go test ./...
+
   publish:
     if: needs.build.outputs.version != 'dev'
-    needs: build
+    needs: [build, native-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

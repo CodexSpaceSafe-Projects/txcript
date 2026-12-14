@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +20,20 @@ const maxAuthBytes = 1 << 20
 type credentials struct {
 	accessToken string
 	accountID   string
+	userID      string
+}
+
+func (c credentials) archiveScope() (string, error) {
+	if !validCredentialHeader(c.accountID) || !validCredentialHeader(c.userID) ||
+		strings.TrimSpace(c.accountID) == "" || strings.TrimSpace(c.userID) == "" {
+		return "", errors.New("archive sync requires a stable Codex ChatGPT user and workspace. Run codex login with the intended account")
+	}
+	encoded, err := json.Marshal([3]string{chatGPTOrigin, c.accountID, c.userID})
+	if err != nil {
+		return "", errors.New("could not encode archive scope")
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 type codexAuth struct {
@@ -82,9 +98,10 @@ func parseCredentials(data []byte, now time.Time) (credentials, error) {
 		*expiry <= now.Add(time.Minute).Unix() {
 		return credentials{}, errors.New("Codex's ChatGPT access token has expired or is about to expire. Open Codex to refresh it or run codex login")
 	}
+	idClaims := tokenClaims(tokens.IDToken)
 	accountID := tokens.AccountID
 	if accountID == nil {
-		accountID = accountIDFromClaims(tokenClaims(tokens.IDToken))
+		accountID = accountIDFromClaims(idClaims)
 	}
 	if accountID == nil {
 		accountID = accountIDFromClaims(accessClaims)
@@ -92,7 +109,27 @@ func parseCredentials(data []byte, now time.Time) (credentials, error) {
 	if accountID == nil || !validCredentialHeader(*accountID) {
 		return credentials{}, errors.New("Codex's stored ChatGPT account ID is missing or invalid. Run codex login again")
 	}
-	return credentials{accessToken: tokens.AccessToken, accountID: *accountID}, nil
+	userID := userIDFromClaims(idClaims)
+	if accessUser := userIDFromClaims(accessClaims); accessUser != "" && accessUser != userID {
+		userID = ""
+	}
+	return credentials{accessToken: tokens.AccessToken, accountID: *accountID, userID: userID}, nil
+}
+
+func userIDFromClaims(claims map[string]json.RawMessage) string {
+	var auth map[string]json.RawMessage
+	if json.Unmarshal(claims["https://api.openai.com/auth"], &auth) != nil {
+		return ""
+	}
+	raw := auth["chatgpt_user_id"]
+	if len(raw) == 0 || string(raw) == "null" {
+		raw = auth["user_id"]
+	}
+	var id string
+	if json.Unmarshal(raw, &id) == nil && validCredentialHeader(id) {
+		return id
+	}
+	return ""
 }
 
 func validCredentialHeader(value string) bool {

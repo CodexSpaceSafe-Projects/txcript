@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,8 +40,9 @@ type chatClient struct {
 	reloadAuth func() (credentials, error)
 	wait       func(context.Context, time.Duration) error
 
-	authMu sync.Mutex
-	auth   credentials
+	authMu       sync.Mutex
+	auth         credentials
+	archiveScope string
 }
 
 func newChatClient(auth credentials) *chatClient {
@@ -111,15 +116,41 @@ func (c *chatClient) useRefreshedAuth(previous credentials) bool {
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
 	if c.auth.accessToken != previous.accessToken {
-		return c.auth.accountID == previous.accountID
+		return c.matchesAuthScope(c.auth, previous)
 	}
 	fresh, err := c.reloadAuth()
-	if err != nil || fresh.accountID != previous.accountID ||
+	if err != nil || !c.matchesAuthScope(fresh, previous) ||
 		fresh.accessToken == previous.accessToken || !validCredentialHeader(fresh.accessToken) {
 		return false
 	}
 	c.auth = fresh
 	return true
+}
+
+// matchesAuthScope reads the pinned scope under authMu.
+func (c *chatClient) matchesAuthScope(candidate, previous credentials) bool {
+	if candidate.accountID != previous.accountID {
+		return false
+	}
+	if c.archiveScope == "" {
+		return true
+	}
+	scope, err := candidate.archiveScope()
+	return err == nil && scope == c.archiveScope
+}
+
+func (c *chatClient) pinArchiveScope() (string, error) {
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+	scope, err := c.auth.archiveScope()
+	if err != nil {
+		return "", err
+	}
+	if c.archiveScope != "" && c.archiveScope != scope {
+		return "", errors.New("Codex login changed account or workspace during archive sync")
+	}
+	c.archiveScope = scope
+	return scope, nil
 }
 
 func (c *chatClient) getOnce(ctx context.Context, path string, auth credentials) (json.RawMessage, error) {
@@ -253,8 +284,45 @@ func waitForChatRetry(ctx context.Context, delay time.Duration) error {
 }
 
 type conversationSummary struct {
-	id  string
-	raw json.RawMessage
+	id       string
+	raw      json.RawMessage
+	archived bool
+}
+
+func (s conversationSummary) resumeHint() string {
+	var data struct {
+		UpdateTime json.RawMessage `json:"update_time"`
+	}
+	if json.Unmarshal(s.raw, &data) != nil || !usableUpdateTime(data.UpdateTime) {
+		return ""
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, s.raw) != nil {
+		return ""
+	}
+	if s.archived {
+		compact.WriteByte(1)
+	} else {
+		compact.WriteByte(0)
+	}
+	sum := sha256.Sum256(compact.Bytes())
+	return hex.EncodeToString(sum[:])
+}
+
+func usableUpdateTime(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	if raw[0] == '"' {
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			return false
+		}
+		_, err := time.Parse(time.RFC3339Nano, value)
+		return err == nil
+	}
+	value, err := strconv.ParseFloat(string(raw), 64)
+	return err == nil && !math.IsInf(value, 0) && !math.IsNaN(value)
 }
 
 type listPage struct {
@@ -349,7 +417,7 @@ func (c *chatClient) listByArchiveState(ctx context.Context, archived bool) ([]c
 			id = strings.ToLower(id)
 			if !seen[id] {
 				seen[id] = true
-				result = append(result, conversationSummary{id: id, raw: raw})
+				result = append(result, conversationSummary{id: id, raw: raw, archived: archived})
 			}
 		}
 		offset += len(page.Items)

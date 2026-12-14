@@ -18,6 +18,12 @@ const usage = `Usage:
   txcript view <UUID>   Retrieve one complete conversation as JSON
   txcript export [--resume-from FILE]
                         Retrieve conversations as JSON Lines, reusing a prior export
+  txcript archive sync DIR
+                        Synchronize live conversations into a local archive
+  txcript archive import DIR FILE
+                        Import JSON Lines into a separate offline archive
+  txcript archive status DIR
+                        Print archive versions and availability as JSON
   txcript --version     Print the installed version
 
 Uses the local Codex login established by signing in with ChatGPT.
@@ -54,6 +60,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, open func() (*cha
 		return err
 	}
 	command := args[0]
+	if command == "archive" {
+		return runArchive(ctx, args[1:], stdout, open)
+	}
 	if command != "list" && command != "view" && command != "export" {
 		return errors.New("unknown command. Run txcript --help")
 	}

@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 )
 
+var errTornDetailLine = errors.New("is an incomplete final JSON record")
+
 func reuseExport(ctx context.Context, path string, stdout io.Writer, pending map[string]bool) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -37,38 +39,12 @@ func reuseExport(ctx context.Context, path string, stdout io.Writer, pending map
 	}
 	defer source.Close()
 
-	scanner := bufio.NewScanner(source)
-	scanner.Buffer(make([]byte, 64<<10), maxResponseBytes+2)
-	// Keep the newline so a torn final write can be distinguished from corruption
-	// in a record that had already been terminated.
-	scanner.Split(splitResumeLine)
 	count := 0
-	lineNumber := 0
-	for scanner.Scan() {
-		if err := ctx.Err(); err != nil {
-			return count, err
-		}
-		lineNumber++
-		line := scanner.Bytes()
-		terminated := line[len(line)-1] == '\n'
-		record := bytes.TrimSuffix(line, []byte{'\n'})
-		if len(record) > maxResponseBytes {
-			return count, fmt.Errorf("resume file line %d exceeds 128 MiB", lineNumber)
-		}
-		if len(bytes.TrimSpace(record)) == 0 {
-			continue
-		}
-		id, err := parseConversationDetail(record)
-		if err != nil {
-			if !terminated && (!utf8.Valid(record) || !json.Valid(record)) {
-				break
-			}
-			return count, fmt.Errorf("resume file line %d is not a valid ChatGPT conversation", lineNumber)
-		}
+	err = scanDetails(ctx, source, func(lineNumber int, id string, line []byte) error {
 		if !pending[id] {
-			continue
+			return nil
 		}
-		if !terminated {
+		if line[len(line)-1] != '\n' {
 			line = append(line, '\n')
 		}
 		n, err := stdout.Write(line)
@@ -76,18 +52,64 @@ func reuseExport(ctx context.Context, path string, stdout io.Writer, pending map
 			err = io.ErrShortWrite
 		}
 		if err != nil {
-			return count, fmt.Errorf("could not write resume file line %d: %w", lineNumber, err)
+			return fmt.Errorf("could not write resume file line %d: %w", lineNumber, err)
 		}
 		delete(pending, id)
 		count++
+		return nil
+	})
+	if errors.Is(err, errTornDetailLine) {
+		return count, ctx.Err()
+	}
+	return count, err
+}
+
+func scanDetails(ctx context.Context, r io.Reader, consume func(lineNumber int, id string, rawLine []byte) error) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64<<10), maxResponseBytes+2)
+	// Keep the newline so a torn final write can be distinguished from corruption
+	// in a record that had already been terminated.
+	scanner.Split(splitResumeLine)
+	lineNumber := 0
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lineNumber++
+		line := scanner.Bytes()
+		terminated := line[len(line)-1] == '\n'
+		record := detailLineBody(line)
+		if len(record) > maxResponseBytes {
+			return fmt.Errorf("JSONL line %d exceeds 128 MiB", lineNumber)
+		}
+		if len(bytes.TrimSpace(record)) == 0 {
+			continue
+		}
+		id, err := parseConversationDetail(record)
+		if err != nil {
+			if !terminated && (!utf8.Valid(record) || !json.Valid(record)) {
+				return fmt.Errorf("JSONL line %d %w", lineNumber, errTornDetailLine)
+			}
+			return fmt.Errorf("JSONL line %d is not a valid ChatGPT conversation", lineNumber)
+		}
+		if err := consume(lineNumber, id, line); err != nil {
+			return err
+		}
 	}
 	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
-		return count, fmt.Errorf("resume file line %d exceeds 128 MiB", lineNumber+1)
+		return fmt.Errorf("JSONL line %d exceeds 128 MiB", lineNumber+1)
 	}
 	if scanner.Err() != nil {
-		return count, fmt.Errorf("could not read resume file line %d", lineNumber+1)
+		return fmt.Errorf("could not read JSONL line %d", lineNumber+1)
 	}
-	return count, ctx.Err()
+	return ctx.Err()
+}
+
+func detailLineBody(line []byte) []byte {
+	if len(line) > 0 && line[len(line)-1] == '\n' {
+		return bytes.TrimSuffix(line[:len(line)-1], []byte{'\r'})
+	}
+	return line
 }
 
 func splitResumeLine(data []byte, atEOF bool) (int, []byte, error) {
