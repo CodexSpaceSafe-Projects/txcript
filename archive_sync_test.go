@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +27,7 @@ func TestArchiveSyncDetectsChangesWithEqualUpdateTime(t *testing.T) {
 		{"new message", strings.Replace(first, `"b":{"parent":"root"}`, `"b":{"parent":"root","children":["c"]},"c":{"parent":"b","message":{"content":"new"}}`, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "archive")
 			list := archiveTestList(firstID)
 			client, _, _ := mockArchiveRound(t, list, "", map[string]string{firstID: first}, nil)
 			if err := syncArchive(context.Background(), client, dir); err != nil {
@@ -80,7 +81,7 @@ func TestArchiveSyncResumesOnlyCommittedMatchingRows(t *testing.T) {
 		{"missing hint", strings.ReplaceAll(archiveTestList(firstID, secondID), `,"update_time":100`, ""), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "archive")
 			details := map[string]string{
 				firstID:  fmt.Sprintf(`{"id":%q,"mapping":{}}`, firstID),
 				secondID: fmt.Sprintf(`{"id":%q,"mapping":{}}`, secondID),
@@ -116,7 +117,7 @@ func TestArchiveSyncResumesOnlyCommittedMatchingRows(t *testing.T) {
 }
 
 func TestArchiveTombstonesRequireTwoCompletedRounds(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "archive")
 	body := fmt.Sprintf(`{"id":%q,"mapping":{}}`, firstID)
 	details := map[string]string{firstID: body}
 	check := func(active, archived, endpoint string, code int, wantErr bool, state string, count int) {

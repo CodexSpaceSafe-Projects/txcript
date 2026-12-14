@@ -116,8 +116,8 @@ GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test ./...
 在要发布的提交上创建并推送 `vX.Y.Z` 标签。GitHub Actions 会在 Linux、macOS 和 Windows 上执行回归测试，构建六个平台的压缩包，再校验 SHA-256 并发布到 Releases。 [发布工作流](.github/workflows/release.yml)
 
 ```sh
-git tag -a v0.16.1 -m "Release v0.16.1"
-git push origin v0.16.1
+git tag -a v0.16.2 -m "Release v0.16.2"
+git push origin v0.16.2
 ```
 
 如果已有标签需要补跑，在 GitHub Actions 的 **Release** 工作流里选择 `main` 并填写 `release_tag`。工作流会构建该标签指向的提交。

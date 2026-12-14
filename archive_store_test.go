@@ -50,7 +50,7 @@ func TestArchiveCommitFaults(t *testing.T) {
 		}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "archive")
 			store := mustOpenTestArchive(t, dir, "offline", "")
 			first := []byte(fmt.Sprintf(`{"id":%q,"mapping":{}}`, firstID))
 			if err := store.addVersion("import", firstID, "", first); err != nil {
@@ -106,7 +106,7 @@ func TestArchiveCommitAcrossProcessExit(t *testing.T) {
 
 	for _, phase := range []string{"before", "after"} {
 		t.Run(phase, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "archive")
 			old := []byte(fmt.Sprintf(`{"id":%q,"mapping":{}}`, firstID))
 			store := mustOpenTestArchive(t, dir, "offline", "")
 			if err := store.addVersion("import", firstID, "", old); err != nil {
@@ -175,7 +175,7 @@ func TestArchiveJournalRecovery(t *testing.T) {
 		{name: "corrupt referenced object", badObject: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "archive")
 			store := mustOpenTestArchive(t, dir, "offline", "")
 			body := []byte(fmt.Sprintf(`{"id":%q,"mapping":{}}`, firstID))
 			if err := store.addVersion("import", firstID, "", body); err != nil {
@@ -261,7 +261,7 @@ func TestArchivePrivatePaths(t *testing.T) {
 func TestArchiveJournalRejectsIncorrectObjectMetadata(t *testing.T) {
 	for _, key := range []string{"id", "content_sha256"} {
 		t.Run(key, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "archive")
 			store := mustOpenTestArchive(t, dir, "offline", "")
 			body := []byte(fmt.Sprintf(`{"id":%q,"mapping":{}}`, firstID))
 			if err := store.addVersion("import", firstID, "", body); err != nil {
@@ -305,7 +305,7 @@ func mustOpenTestArchive(t *testing.T, dir, kind, scope string) *archiveStore {
 }
 
 func TestArchiveAppendRejectsInvalidReference(t *testing.T) {
-	store := mustOpenTestArchive(t, t.TempDir(), "offline", "")
+	store := mustOpenTestArchive(t, filepath.Join(t.TempDir(), "archive"), "offline", "")
 	err := store.appendEvent(archiveEvent{Type: "import", ID: firstID, RawSHA: strings.Repeat("a", 64), ContentSHA: strings.Repeat("b", 64)})
 	if err == nil || errors.Is(err, io.ErrShortWrite) || len(store.conversations) != 0 {
 		t.Fatalf("invalid object reference committed: %v", err)
