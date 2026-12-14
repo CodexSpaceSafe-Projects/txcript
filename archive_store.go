@@ -32,17 +32,21 @@ type archiveMissing struct {
 }
 
 type archiveEvent struct {
-	Type       string           `json:"type"`
-	Schema     int              `json:"schema,omitempty"`
-	Kind       string           `json:"kind,omitempty"`
-	Scope      string           `json:"scope,omitempty"`
-	At         string           `json:"at"`
-	Round      string           `json:"round,omitempty"`
-	ID         string           `json:"id,omitempty"`
-	RawSHA     string           `json:"raw_sha256,omitempty"`
-	ContentSHA string           `json:"content_sha256,omitempty"`
-	Hint       string           `json:"summary_hint,omitempty"`
-	Missing    []archiveMissing `json:"missing,omitempty"`
+	Type        string           `json:"type"`
+	Schema      int              `json:"schema,omitempty"`
+	Kind        string           `json:"kind,omitempty"`
+	Scope       string           `json:"scope,omitempty"`
+	At          string           `json:"at"`
+	Round       string           `json:"round,omitempty"`
+	ID          string           `json:"id,omitempty"`
+	RawSHA      string           `json:"raw_sha256,omitempty"`
+	ContentSHA  string           `json:"content_sha256,omitempty"`
+	Hint        string           `json:"summary_hint,omitempty"`
+	Incremental bool             `json:"incremental,omitempty"`
+	Absent      bool             `json:"absent,omitempty"`
+	Status      int              `json:"status,omitempty"`
+	Until       string           `json:"until,omitempty"`
+	Missing     []archiveMissing `json:"missing,omitempty"`
 }
 
 type archiveVersion struct {
@@ -59,10 +63,12 @@ type archiveConversation struct {
 	Versions     []archiveVersion `json:"versions"`
 
 	versionBySHA map[string]string
+	summaryHint  string
 }
 
 type archiveStatus struct {
 	PendingRound  string                 `json:"pending_round"`
+	CooldownUntil string                 `json:"cooldown_until,omitempty"`
 	Conversations []*archiveConversation `json:"conversations"`
 }
 
@@ -88,6 +94,9 @@ type archiveStore struct {
 	rounds        map[string]bool
 	pendingRound  string
 	resumeHints   map[string]string
+	incremental   bool
+	absentChecked map[string]int
+	cooldownUntil time.Time
 }
 
 // An empty kind opens an existing archive for status, without repairing its journal.
@@ -336,6 +345,12 @@ func (s *archiveStore) writeEvent(event archiveEvent) error {
 }
 
 func (s *archiveStore) validateEvent(event archiveEvent) error {
+	if (event.Incremental && event.Type != "begin") || (event.Absent && event.Type != "capture") ||
+		(event.Status != 0 && event.Type != "absence") || (event.Until != "" && event.Type != "cooldown") {
+		return errors.New("unexpected archive event fields")
+	}
+	matchingRound := s.kind == "live" && s.pendingRound != "" && event.Round == s.pendingRound
+	row := s.conversations[event.ID]
 	switch event.Type {
 	case "begin":
 		if s.kind == "live" && s.pendingRound == "" && archiveHex(event.Round, 32) && !s.rounds[event.Round] {
@@ -343,8 +358,11 @@ func (s *archiveStore) validateEvent(event archiveEvent) error {
 		}
 	case "capture", "import":
 		if event.Type == "capture" {
-			if s.kind != "live" || s.pendingRound == "" || event.Round != s.pendingRound ||
+			if !matchingRound ||
 				(event.Hint != "" && !archiveHex(event.Hint, 64)) {
+				break
+			}
+			if event.Absent && (row == nil || row.State == "tombstone" || s.absentChecked[event.ID] != 0 || event.Hint != "") {
 				break
 			}
 		} else if s.kind != "offline" || event.Round != "" || event.Hint != "" {
@@ -353,7 +371,7 @@ func (s *archiveStore) validateEvent(event archiveEvent) error {
 		if !archiveUUID(event.ID) || !archiveHex(event.RawSHA, 64) || !archiveHex(event.ContentSHA, 64) {
 			break
 		}
-		if row := s.conversations[event.ID]; row != nil {
+		if row != nil {
 			content, exists := row.versionBySHA[event.RawSHA]
 			if exists && (content != event.ContentSHA || event.Type == "import") {
 				break
@@ -367,8 +385,25 @@ func (s *archiveStore) validateEvent(event archiveEvent) error {
 			return errors.New("archive event metadata does not match the original object")
 		}
 		return nil
+	case "absence":
+		if !matchingRound || row == nil || row.State == "tombstone" ||
+			event.RawSHA != "" || event.ContentSHA != "" || event.Hint != "" || len(event.Missing) != 0 {
+			break
+		}
+		if s.absentChecked[event.ID] == 0 &&
+			(event.Status == http.StatusNotFound || event.Status == http.StatusGone) {
+			return nil
+		}
+	case "cooldown":
+		if s.kind != "live" || event.Round != "" || event.ID != "" || event.RawSHA != "" ||
+			event.ContentSHA != "" || event.Hint != "" || len(event.Missing) != 0 {
+			break
+		}
+		if until, err := time.Parse(time.RFC3339Nano, event.Until); err == nil && !until.IsZero() {
+			return nil
+		}
 	case "complete":
-		if s.kind != "live" || s.pendingRound == "" || event.Round != s.pendingRound {
+		if !matchingRound {
 			break
 		}
 		last := ""
@@ -391,6 +426,8 @@ func (s *archiveStore) applyEvent(event archiveEvent) {
 		s.rounds[event.Round] = true
 		s.pendingRound = event.Round
 		s.resumeHints = make(map[string]string)
+		s.incremental = event.Incremental
+		s.absentChecked = make(map[string]int)
 	case "capture", "import":
 		row := s.conversations[event.ID]
 		if row == nil {
@@ -401,11 +438,24 @@ func (s *archiveStore) applyEvent(event archiveEvent) {
 		source := "import"
 		if event.Type == "capture" {
 			row.State, source = "present", "live"
+			row.summaryHint = event.Hint
 			s.resumeHints[event.ID] = event.Hint
+			if event.Absent {
+				s.absentChecked[event.ID] = http.StatusOK
+			} else {
+				delete(s.absentChecked, event.ID)
+			}
 		}
 		if _, exists := row.versionBySHA[event.RawSHA]; !exists {
 			row.versionBySHA[event.RawSHA] = event.ContentSHA
 			row.Versions = append(row.Versions, archiveVersion{event.RawSHA, event.ContentSHA, source})
+		}
+	case "absence":
+		s.absentChecked[event.ID] = event.Status
+	case "cooldown":
+		until, _ := time.Parse(time.RFC3339Nano, event.Until)
+		if until.After(s.cooldownUntil) {
+			s.cooldownUntil = until
 		}
 	case "complete":
 		for _, missing := range event.Missing {
@@ -418,23 +468,32 @@ func (s *archiveStore) applyEvent(event archiveEvent) {
 		}
 		s.pendingRound = ""
 		s.resumeHints = nil
+		s.incremental = false
+		s.absentChecked = nil
 	}
 }
 
 func (s *archiveStore) addVersion(kind, id, hint string, body []byte) error {
+	return s.recordVersion(archiveEvent{Type: kind, Round: s.pendingRound, ID: id, Hint: hint}, body)
+}
+
+func (s *archiveStore) addAbsentVersion(id string, body []byte) error {
+	return s.recordVersion(archiveEvent{Type: "capture", Round: s.pendingRound, ID: id, Absent: true}, body)
+}
+
+func (s *archiveStore) recordVersion(event archiveEvent, body []byte) error {
 	rawSHA, contentSHA, err := s.putObject(body)
 	if err != nil {
 		return err
 	}
-	if kind == "import" {
-		row := s.conversations[id]
+	if event.Type == "import" {
+		row := s.conversations[event.ID]
 		if row != nil && row.versionBySHA[rawSHA] != "" {
 			return nil
 		}
 	}
-	return s.appendEvent(archiveEvent{
-		Type: kind, Round: s.pendingRound, ID: id, RawSHA: rawSHA, ContentSHA: contentSHA, Hint: hint,
-	})
+	event.RawSHA, event.ContentSHA = rawSHA, contentSHA
+	return s.appendEvent(event)
 }
 
 func (s *archiveStore) putObject(body []byte) (rawSHA, contentSHA string, err error) {
@@ -543,6 +602,9 @@ func (s *archiveStore) objectPath(sha string) string {
 func (s *archiveStore) status() archiveStatus {
 	result := archiveStatus{
 		PendingRound: s.pendingRound, Conversations: make([]*archiveConversation, 0, len(s.conversations)),
+	}
+	if !s.cooldownUntil.IsZero() {
+		result.CooldownUntil = s.cooldownUntil.UTC().Format(time.RFC3339Nano)
 	}
 	for _, row := range s.conversations {
 		result.Conversations = append(result.Conversations, row)

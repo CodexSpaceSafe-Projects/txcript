@@ -30,12 +30,12 @@ func TestArchiveSyncDetectsChangesWithEqualUpdateTime(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "archive")
 			list := archiveTestList(firstID)
 			client, _, _ := mockArchiveRound(t, list, "", map[string]string{firstID: first}, nil)
-			if err := syncArchive(context.Background(), client, dir); err != nil {
+			if err := syncArchiveWithOptions(context.Background(), client, dir, archiveSyncOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			second := fmt.Sprintf(`{"id":%q,"mapping":{}}`, secondID)
 			client, seen, _ := mockArchiveRound(t, archiveTestList(firstID, secondID), "", map[string]string{firstID: tc.body, secondID: second}, nil)
-			if err := syncArchive(context.Background(), client, dir); err != nil {
+			if err := syncArchiveWithOptions(context.Background(), client, dir, archiveSyncOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			status := testArchiveState(t, dir)
@@ -51,7 +51,7 @@ func TestArchiveSyncDetectsChangesWithEqualUpdateTime(t *testing.T) {
 				}
 			}
 			client, _, _ = mockArchiveRound(t, archiveTestList(firstID, secondID), "", map[string]string{firstID: first, secondID: second}, nil)
-			if err := syncArchive(context.Background(), client, dir); err != nil {
+			if err := syncArchiveWithOptions(context.Background(), client, dir, archiveSyncOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			row := testArchiveState(t, dir).Conversations[0]
@@ -59,7 +59,7 @@ func TestArchiveSyncDetectsChangesWithEqualUpdateTime(t *testing.T) {
 				t.Fatal("switching back to a prior version added a duplicate or left the wrong head")
 			}
 			client, _, _ = mockArchiveRound(t, archiveTestList(firstID, secondID), "", map[string]string{firstID: " " + first, secondID: second}, nil)
-			if err := syncArchive(context.Background(), client, dir); err != nil {
+			if err := syncArchiveWithOptions(context.Background(), client, dir, archiveSyncOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			row = testArchiveState(t, dir).Conversations[0]
@@ -87,7 +87,7 @@ func TestArchiveSyncResumesOnlyCommittedMatchingRows(t *testing.T) {
 				secondID: fmt.Sprintf(`{"id":%q,"mapping":{}}`, secondID),
 			}
 			client, _, _ := mockArchiveRound(t, archiveTestList(firstID, secondID), "", details, map[string]int{secondID: http.StatusForbidden})
-			if err := syncArchive(context.Background(), client, dir); err == nil {
+			if err := syncArchiveWithOptions(context.Background(), client, dir, archiveSyncOptions{}); err == nil {
 				t.Fatal("expected interrupted sync")
 			}
 			progress := testArchiveState(t, dir)
@@ -95,7 +95,7 @@ func TestArchiveSyncResumesOnlyCommittedMatchingRows(t *testing.T) {
 				t.Fatal("missing persisted progress")
 			}
 			client, seen, _ := mockArchiveRound(t, tc.update, "", details, nil)
-			if err := syncArchive(context.Background(), client, dir); err != nil {
+			if err := syncArchiveWithOptions(context.Background(), client, dir, archiveSyncOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			if seen(firstID) != tc.wantFirst || seen(secondID) != 1 ||
@@ -106,7 +106,7 @@ func TestArchiveSyncResumesOnlyCommittedMatchingRows(t *testing.T) {
 				t.Fatal("successful resume did not complete the round")
 			}
 			client, seen, _ = mockArchiveRound(t, tc.update, "", details, nil)
-			if err := syncArchive(context.Background(), client, dir); err != nil {
+			if err := syncArchiveWithOptions(context.Background(), client, dir, archiveSyncOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			if seen(firstID) != 1 || seen(secondID) != 1 {
@@ -124,7 +124,7 @@ func TestArchiveTombstonesRequireTwoCompletedRounds(t *testing.T) {
 		t.Helper()
 		codeByPath := map[string]int{endpoint: code}
 		client, _, _ := mockArchiveRound(t, active, archived, details, codeByPath)
-		err := syncArchive(context.Background(), client, dir)
+		err := syncArchiveWithOptions(context.Background(), client, dir, archiveSyncOptions{})
 		if (err != nil) != wantErr {
 			t.Fatalf("unexpected error %v", err)
 		}
@@ -140,7 +140,7 @@ func TestArchiveTombstonesRequireTwoCompletedRounds(t *testing.T) {
 	check("", "", "", 0, false, "present", 0)
 	check("", "", firstID, http.StatusNotFound, false, "missing", 1)
 	check(list, "", firstID, http.StatusNotFound, true, "missing", 1)
-	check("", "", firstID, http.StatusTooManyRequests, true, "missing", 1)
+	check("", "", firstID, http.StatusServiceUnavailable, true, "missing", 1)
 	check("", "", "archived", http.StatusForbidden, true, "missing", 1)
 	check("", "", firstID, http.StatusGone, false, "tombstone", 2)
 	if got := readTestArchiveObject(t, dir, archiveDigest([]byte(body))); got != body {
@@ -182,7 +182,7 @@ func mockArchiveRound(t *testing.T, active, archived string, details map[string]
 		requests[key]++
 		mu.Unlock()
 		if code := responses[key]; code != 0 {
-			if code == http.StatusTooManyRequests {
+			if code == http.StatusTooManyRequests || code == http.StatusServiceUnavailable {
 				w.Header().Set("Retry-After", "120")
 			}
 			w.WriteHeader(code)

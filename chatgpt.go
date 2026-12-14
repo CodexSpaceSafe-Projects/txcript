@@ -34,6 +34,13 @@ const (
 var conversationID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 var errResponseTooLarge = errors.New("ChatGPT response exceeded 128 MiB")
 
+type chatRequestPolicy interface {
+	beforeRequest(context.Context) error
+	rateLimited(context.Context, uint64) error
+}
+
+type chatRequestPolicyKey struct{}
+
 type chatClient struct {
 	http       *http.Client
 	origin     string
@@ -66,10 +73,16 @@ func newChatClient(auth credentials) *chatClient {
 }
 
 func (c *chatClient) get(ctx context.Context, path string) (json.RawMessage, error) {
+	policy, _ := ctx.Value(chatRequestPolicyKey{}).(chatRequestPolicy)
 	reloaded := false
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if policy != nil {
+			if err := policy.beforeRequest(ctx); err != nil {
+				return nil, err
+			}
 		}
 		c.authMu.Lock()
 		auth := c.auth
@@ -77,6 +90,12 @@ func (c *chatClient) get(ctx context.Context, path string) (json.RawMessage, err
 		body, err := c.getOnce(ctx, path, auth)
 		if err == nil {
 			return body, nil
+		}
+		if failure, ok := err.(*chatHTTPError); policy != nil && ok && failure.status == http.StatusTooManyRequests {
+			if err := policy.rateLimited(ctx, failure.retryAfterSeconds); err != nil {
+				return nil, err
+			}
+			return nil, failure
 		}
 		if attempt == maxRequestAttempts {
 			return nil, fmt.Errorf("ChatGPT request failed after %d attempts: %w", attempt, err)
@@ -296,6 +315,10 @@ func (s conversationSummary) resumeHint() string {
 	if json.Unmarshal(s.raw, &data) != nil || !usableUpdateTime(data.UpdateTime) {
 		return ""
 	}
+	return s.checkpointHint()
+}
+
+func (s conversationSummary) checkpointHint() string {
 	var compact bytes.Buffer
 	if json.Compact(&compact, s.raw) != nil {
 		return ""

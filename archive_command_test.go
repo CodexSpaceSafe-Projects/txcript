@@ -66,7 +66,7 @@ func TestArchiveHelpDoesNotOpenCredentials(t *testing.T) {
 		{"archive", "status", "--help"},
 	} {
 		output, err := runOfflineArchiveCommand(t, args...)
-		if err != nil || !bytes.Contains(output, []byte("txcript archive sync DIR")) {
+		if err != nil || !bytes.Contains(output, []byte("txcript archive "+args[1]+" ")) {
 			t.Fatalf("help failed for %v: %v", args, err)
 		}
 	}
@@ -236,7 +236,7 @@ func TestArchiveStatusReportsVersionsAndTombstones(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "archive")
 	journalPath := filepath.Join(dir, "journal.jsonl")
 	phase.Store(-1)
-	if err := run(context.Background(), []string{"archive", "sync", dir}, &bytes.Buffer{}, open); err == nil {
+	if err := run(context.Background(), []string{"archive", "sync", "--request-interval", "0s", dir}, &bytes.Buffer{}, open); err == nil {
 		t.Fatal("sync unexpectedly accepted forbidden details")
 	}
 	pending, _ := readCommandArchiveStatus(t, dir)
@@ -245,7 +245,7 @@ func TestArchiveStatusReportsVersionsAndTombstones(t *testing.T) {
 	}
 	for i, state := range []string{"present", "missing", "tombstone"} {
 		phase.Store(int32(i))
-		if err := run(context.Background(), []string{"archive", "sync", dir}, &bytes.Buffer{}, open); err != nil {
+		if err := run(context.Background(), []string{"archive", "sync", "--request-interval", "0s", dir}, &bytes.Buffer{}, open); err != nil {
 			t.Fatal(err)
 		}
 		journal := commandArchiveRead(t, journalPath)
@@ -295,7 +295,7 @@ func TestArchiveDoesNotPersistCredentials(t *testing.T) {
 	root := t.TempDir()
 	var syncOutput bytes.Buffer
 	liveDir := filepath.Join(root, "live")
-	if err := run(context.Background(), []string{"archive", "sync", liveDir}, &syncOutput, open); err != nil {
+	if err := run(context.Background(), []string{"archive", "sync", "--request-interval", "0s", liveDir}, &syncOutput, open); err != nil {
 		t.Fatal(err)
 	}
 	status, output := readCommandArchiveStatus(t, liveDir)
@@ -305,7 +305,7 @@ func TestArchiveDoesNotPersistCredentials(t *testing.T) {
 	journal := commandArchiveRead(t, filepath.Join(liveDir, "journal.jsonl"))
 	mark := requests.Load()
 	openAuth.userID = "private-fixture-other-user"
-	err = run(context.Background(), []string{"archive", "sync", liveDir}, &syncOutput, open)
+	err = run(context.Background(), []string{"archive", "sync", "--request-interval", "0s", liveDir}, &syncOutput, open)
 	if err == nil || requests.Load() != mark {
 		t.Fatalf("archive accepted another user or made a request before checking scope: %v", err)
 	}
@@ -328,7 +328,7 @@ func TestArchiveDoesNotPersistCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	openAuth = auth
-	if err := run(context.Background(), []string{"archive", "sync", offlineDir}, &bytes.Buffer{}, open); err == nil || requests.Load() != mark {
+	if err := run(context.Background(), []string{"archive", "sync", "--request-interval", "0s", offlineDir}, &bytes.Buffer{}, open); err == nil || requests.Load() != mark {
 		t.Fatalf("sync accepted the offline archive or contacted ChatGPT before checking its kind: %v", err)
 	}
 }

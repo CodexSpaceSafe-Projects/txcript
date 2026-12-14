@@ -13,22 +13,6 @@ import (
 	"strings"
 )
 
-const usage = `Usage:
-  txcript list          List active and archived ChatGPT conversations as JSON
-  txcript view <UUID>   Retrieve one complete conversation as JSON
-  txcript export [--resume-from FILE]
-                        Retrieve conversations as JSON Lines, reusing a prior export
-  txcript archive sync DIR
-                        Synchronize live conversations into a local archive
-  txcript archive import DIR FILE
-                        Import JSON Lines into a separate offline archive
-  txcript archive status DIR
-                        Print archive versions and availability as JSON
-  txcript --version     Print the installed version
-
-Uses the local Codex login established by signing in with ChatGPT.
-`
-
 var version = "dev"
 
 func main() {
@@ -55,9 +39,11 @@ func run(ctx context.Context, args []string, stdout io.Writer, open func() (*cha
 		_, err := fmt.Fprintln(stdout, "txcript", version)
 		return err
 	}
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		_, err := io.WriteString(stdout, usage)
-		return err
+	if len(args) == 0 || isHelpFlag(args[0]) {
+		return writeHelp(stdout)
+	}
+	if args[0] == "help" {
+		return writeHelp(stdout, args[1:]...)
 	}
 	command := args[0]
 	if command == "archive" {
@@ -66,13 +52,13 @@ func run(ctx context.Context, args []string, stdout io.Writer, open func() (*cha
 	if command != "list" && command != "view" && command != "export" {
 		return errors.New("unknown command. Run txcript --help")
 	}
+	if requestsHelp(args[1:]) {
+		return writeHelp(stdout, command)
+	}
 	var positional []string
 	var resumeFrom string
 	for args = args[1:]; len(args) > 0; args = args[1:] {
 		switch args[0] {
-		case "--help", "-h":
-			_, err := io.WriteString(stdout, usage)
-			return err
 		case "--from":
 			if len(args) < 2 || args[1] != "chatgpt" || command == "export" {
 				return errors.New("only --from chatgpt is supported for list and view")

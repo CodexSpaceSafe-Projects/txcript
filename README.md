@@ -1,10 +1,10 @@
 # txcript
 
-用 Codex CLI 的 ChatGPT 登录凭证读取该账户的普通及已归档会话。可以列出会话、查看单条记录、批量导出为 JSON Lines，或在本地保留历史版本。项目只使用 Go 标准库，可离线编译。
+用 Codex CLI 的 ChatGPT 登录凭证读取该账户的普通及已归档会话。可以查看完整会话、导出 JSON Lines，或在本地归档中保留历史版本。项目只使用 Go 标准库，可离线编译。
 
-## 下载
+## 安装
 
-按下表中的文件名后缀选择压缩包，解压即可运行。 [下载最新版](https://github.com/CodexSpaceSafe-Projects/txcript/releases/latest)
+按系统和处理器架构选择压缩包。已发布的 `v0.16.1` 支持读取、导出、全量归档和离线导入。增量同步、请求限速、持久冷却和分级帮助在当前源码中提供，可按文末步骤构建。 [GitHub Releases](https://github.com/CodexSpaceSafe-Projects/txcript/releases)
 
 | 系统 | Intel / AMD 64 位 | ARM 64 位 |
 | --- | --- | --- |
@@ -12,21 +12,37 @@
 | macOS | `darwin-amd64.tar.gz` | `darwin-arm64.tar.gz`（Apple 芯片） |
 | Windows | `windows-amd64.zip` | `windows-arm64.zip` |
 
-同时下载同一版本的 `SHA256SUMS`。在下载目录计算压缩包的 SHA-256，并与校验文件中的同名条目比较。
+同时下载同一版本的 `SHA256SUMS`。Linux 可直接校验当前目录中已下载的包。macOS 和 Windows 可计算单个文件的哈希，再与 `SHA256SUMS` 中的同名条目比较。以下为 `v0.16.1` 示例，文件名按实际下载选择。
 
-- Linux 可直接运行 `sha256sum --check --ignore-missing SHA256SUMS`。
-- macOS 可运行 `shasum -a 256 压缩包文件名`。
-- Windows PowerShell 可运行 `Get-FileHash -Algorithm SHA256 压缩包文件名`。
+```sh
+# Linux
+sha256sum --check --ignore-missing SHA256SUMS
 
-解压后，在解压目录运行 `./txcript --version`。Windows PowerShell 使用 `.\txcript.exe --version`。
+# macOS
+shasum -a 256 txcript-v0.16.1-darwin-arm64.tar.gz
+```
 
-## 登录
+```powershell
+Get-FileHash -Algorithm SHA256 .\txcript-v0.16.1-windows-amd64.zip
+```
 
-在同一台机器运行 `codex login`，在浏览器中使用要读取聊天记录的 ChatGPT 账户登录。读取聊天记录需要此登录产生的账户凭证，OpenAI API Key 无法用于此流程。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
+解压后在该目录运行 `./txcript --version`。Windows PowerShell 使用 `.\txcript.exe --version`。
 
-`txcript` 从 `CODEX_HOME` 目录下的 `auth.json` 读取凭证，默认目录为 `~/.codex`，Windows 上为 `%USERPROFILE%\.codex`。如果 Codex 使用系统钥匙串，并且你的环境允许将凭证保存在文件中，可在 Codex 的 `config.toml` 中设置 `cli_auth_credentials_store = "file"`，然后重新运行 `codex login`。令牌过期后，用 Codex 刷新登录即可。 [凭证存储说明](https://learn.chatgpt.com/docs/auth#credential-storage)
+## 登录与隐私
 
-## 读取聊天记录
+在运行 txcript 的机器上执行 `codex login`，使用要读取聊天记录的 ChatGPT 账户登录。读取聊天记录需要 ChatGPT 账户凭证，OpenAI API Key 无法用于此流程。 [Codex 登录文档](https://learn.chatgpt.com/docs/auth)
+
+txcript 从 `CODEX_HOME` 下的 `auth.json` 读取凭证。默认目录为 `~/.codex`，Windows 上为 `%USERPROFILE%\.codex`。如果 Codex 使用系统钥匙串，且你的环境允许文件存储，可在同一目录的 Codex `config.toml` 中设置下列配置，再运行 `codex login`。 [凭证存储说明](https://learn.chatgpt.com/docs/auth#credential-storage)
+
+```toml
+cli_auth_credentials_store = "file"
+```
+
+像保管密码一样保管 `auth.json`。在线命令只向固定地址 `https://chatgpt.com` 发起只读 HTTPS 请求，验证证书并拒绝重定向。实时归档绑定当前用户和工作区，在归档元数据中保存范围哈希。
+
+## 快速开始
+
+### 查看与一次性导出
 
 ```sh
 ./txcript list
@@ -34,24 +50,16 @@
 ./txcript export > conversations.jsonl
 ```
 
-- `list` 输出普通及已归档会话的去重摘要，格式为 JSON 数组。
-- `view` 使用列表中 `id` 或 `conversation_id` 的 UUID 获取完整 JSON，保留消息分支和元数据。运行前把示例 UUID 替换为需要查看的会话。
-- `export` 逐条输出所有可列出的会话详情，每行一个 JSON 对象。以退出状态判断导出是否完成。
+将示例 UUID 换为 `list` 输出中的 `id` 或 `conversation_id`。`view` 返回服务端提供的完整会话 JSON。`export` 每行写入一个完整会话对象，适合一次性保存当前可列出的会话。输出写到标准输出，错误写到标准错误，退出状态为 `0` 表示命令完成。
 
-在 Windows PowerShell 中使用 `.\txcript.exe` 运行命令。导出时用 `cmd.exe` 写文件，以保留 JSONL 的 UTF-8 编码。
+在 Windows PowerShell 中，将示例中的 `./txcript` 换成 `.\txcript.exe`。将 JSONL 导出到文件时，使用 `cmd.exe` 重定向可保留 UTF-8 编码。
 
 ```powershell
 .\txcript.exe list
 cmd.exe /d /c '.\txcript.exe export > conversations.jsonl'
 ```
 
-数据写入标准输出，错误写入标准错误。原来的 `list --from chatgpt` 和 `view <UUID> --from chatgpt` 也可以使用。
-
-客户端通过 Go 标准库向固定地址 `https://chatgpt.com` 发起只读 HTTPS 请求，验证服务器证书并拒绝重定向。读取依赖 ChatGPT 的私有网页接口。接口变更、账户权限、服务端对 HTTPS 客户端的限制或限流都可能影响访问。
-
-## 恢复导出
-
-如果导出中断，可用已保存的 `conversations.jsonl` 续跑，并把结果写到新文件。
+如果导出中断，可读取旧文件中的完整记录并把结果写到新文件。
 
 ```sh
 ./txcript export --resume-from conversations.jsonl > conversations-resumed.jsonl
@@ -61,55 +69,122 @@ cmd.exe /d /c '.\txcript.exe export > conversations.jsonl'
 cmd.exe /d /c '.\txcript.exe export --resume-from conversations.jsonl > conversations-resumed.jsonl'
 ```
 
-程序以只读方式打开旧文件，并重新获取会话列表。它先写入旧文件中仍在列表里的完整记录，再获取缺失的会话，每个 UUID 只输出一次。复用的记录沿用上次下载时的内容。若中断时最后一行只写了一部分，程序会略过这条残缺记录并重新获取。Shell 会在程序启动前清空重定向的目标文件。
+续导重新获取会话列表，复用旧文件中仍在列表里的完整记录，再获取缺失的 UUID。复用记录沿用上次下载的版本。中断造成的残缺尾行会被略过。请选择不同的输入和输出文件，Shell 会在命令启动前清空重定向的目标文件。
 
-## 本地归档
-
-用 `archive sync` 为已登录的 ChatGPT 账户保存历史版本。第一次运行会初始化归档目录，之后对同一账户和工作区重复运行即可更新。
+### 长期归档
 
 ```sh
 ./txcript archive sync chat-archive
 ./txcript archive status chat-archive
 ```
 
-每个新同步轮次都会重新列出普通及已归档会话，并逐条读取完整详情。即使会话的更新时间相同，也会比较内容。会话越多，完整核对所需的请求和时间越多。归档保留服务器返回的消息树、分支、当前节点、未知字段和附件引用。同一份详情可以在多个观察记录中复用，历史版本会保留。
+第一次同步会初始化目录。对同一账户和工作区使用同一目录，可以持续保存服务端返回的消息树、分支、当前节点、元数据和附件引用。历史版本会保留，附件文件需另行备份。`sync` 和 `import` 将结果写入指定目录，使用 `status` 查看结果。
 
-若同步中断，用同一个目录重新运行 `archive sync`。程序会重新读取两类会话列表。只有上次未完成轮次中已保存、对象完整且摘要提示仍匹配的记录才会复用，其余记录会重新获取。如果服务器编辑了内容却没有更新摘要，下一次新轮次的完整读取会核对该变化。保存的版本以实际读取到的内容为准。
-
-如果会话从两类列表中消失，程序会直接读取该会话复核。一次完整轮次中复核返回 `404` 或 `410` 后，状态记为 `missing`。连续两次独立完成的轮次都得到该证据后，状态记为 `tombstone`，表示此会话持续不可见。历史版本仍会保留。已标记的会话重新出现在列表中且读取成功后，状态恢复为 `present`。缺席证据仅在整个同步轮次完成时记入归档。
-
-### 导入已有导出文件
-
-`archive import` 可离线读取 `txcript export` 生成的 UTF-8 JSONL。请使用单独的目录保存这些账号来源未验证的导入记录。
+### 离线导入
 
 ```sh
 ./txcript archive import imported-archive conversations.jsonl
 ./txcript archive status imported-archive
 ```
 
-重复导入同一记录会跳过，相同会话的不同版本仍会保留。如果某行无效、超过 128 MiB 或在写入中断时只写了一部分，程序会报告行号，已导入的有效记录可以保留。修正源文件后可再次运行原命令。
+`import` 接收 `txcript export` 生成的常规 UTF-8 JSONL 文件，无需登录或联网。为来源未验证的导入记录使用单独的目录。重复导入相同记录会跳过，相同会话的不同版本仍会保留。无效、超出 128 MiB 或写入残缺的行会报告行号，已成功导入的记录会保留。修正文件后可重新运行导入。
 
-`archive status` 无需登录，以 JSON 输出归档的未完成轮次和各会话的状态、当前对象哈希、缺席次数及版本摘要。离线记录的状态为 `imported`。会话原文保存在归档目录的 `objects/` 下。每个详情最多 128 MiB。程序保存附件引用，附件文件本身需另行备份。
+## 命令与帮助
 
-归档包含明文对话，请将目录放在只有自己可访问的位置。Linux 和 macOS 上，新目录和文件分别使用 `0700` 和 `0600`，已向其他用户开放的目录会被拒绝。Windows 上归档继承父目录的访问权限。实时归档用用户与工作区的范围哈希标识归属，凭证仍由 Codex 管理。
+| 命令 | 作用与输出 |
+| --- | --- |
+| `txcript list [--from chatgpt]` | 输出普通及已归档会话的去重摘要，格式为 JSON 数组。 |
+| `txcript view UUID [--from chatgpt]` | 输出指定会话的完整 JSON。 |
+| `txcript export [--resume-from FILE]` | 输出 JSON Lines，每行一个会话。可读取先前输出以续导。 |
+| `txcript archive sync [OPTIONS] DIR` | 在线同步到指定的实时归档。默认做全量核对。 |
+| `txcript archive import DIR FILE` | 将已有 JSONL 文件导入指定的离线归档。 |
+| `txcript archive status DIR` | 只读查看实时或离线归档状态，输出 JSON。 |
+| `txcript --version` | 输出当前二进制的版本。 |
+| `txcript help [COMMAND …]` | 显示通用帮助或指定命令的帮助。 |
 
-## 请求失败时
+`--from chatgpt` 和 `--from=chatgpt` 是 `list`、`view` 的兼容写法。在线读取需要登录，`archive import`、`archive status`、`--version` 和帮助可在离线时运行。
 
-- 对于临时网络故障、传输中断和 HTTP `408`、`429`、`500`、`502`、`503`、`504`，每次请求最多尝试三次。服务端提供 `Retry-After` 时，按其指定的秒数或 HTTP 日期等待。等待时间超过 30 秒时，程序停止并提示需要等待多久。
-- 收到 HTTP `401` 时，程序会重新读取一次本地 Codex 凭证。如果同一账户已获得新令牌，就用它再请求一次。若登录仍被拒绝，运行 `codex login` 后重试。
-- HTTP `403`、重定向和服务器证书错误会直接返回。如果分页反复返回同一页，程序会停止，重新运行命令可重新获取列表。
-- 批量导出时，单条会话返回 `404` 或 `410`，或详情超过 128 MiB，程序会跳过该条并继续。程序最终报告跳过数量和部分会话 ID，并以非零状态退出。响应 JSON、详情结构或会话 ID 异常可能表示接口发生变化，程序会停止，已写出的完整记录可用于续跑。若私有接口持续失败，可在 ChatGPT 设置中申请官方导出。 [ChatGPT 数据导出说明](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data)
+直接运行 `txcript`、`txcript --help` 或 `txcript -h` 显示总览。`help` 可以指定 `list`、`view`、`export` 或 `archive`，也可指定归档子命令。`txcript archive help sync` 和 `txcript help archive sync` 显示同一份帮助。末尾的 `--help` 或 `-h` 可查看对应命令的帮助。
 
-## 从源码构建
+```sh
+./txcript --help
+./txcript help export
+./txcript help archive sync
+./txcript archive import -h
+```
 
-在项目目录使用 Go 1.22 或更新版本。以下命令可在 Linux 和 macOS 上离线构建和测试。
+## 归档同步选项
+
+将选项写在归档目录 `DIR` 之前。
+
+| 选项 | 默认值 | 行为 |
+| --- | --- | --- |
+| `--incremental` | 关闭 | 根据最近获取详情时保存的摘要判断哪些会话需要重新读取详情。 |
+| `--max-requests N` | `100` | 单次运行的 HTTP 请求尝试次数上限。分页、详情读取、缺席复核及重试均计入。`0` 表示不限次数。 |
+| `--request-interval DURATION` | `2s` | 同一次运行中，发起 HTTP 请求的最小间隔。支持 `500ms`、`5s`、`1m` 等写法，`0` 表示不加间隔。 |
+
+```sh
+./txcript archive sync --incremental --max-requests 60 --request-interval 5s chat-archive
+```
+
+### 全量、增量与续跑
+
+每个新轮次都会完整列出普通和已归档会话。默认全量核对逐条获取详情，即使会话更新时间相同，也会比较内容。增量模式会复用仍可见且摘要未变化的记录。新会话、摘要变化或缺少可用更新时间的会话会获取详情。日常可运行增量同步，在未完成轮次结束后，定期运行不带 `--incremental` 的 `archive sync` 检查摘要未反映的变化。
+
+达到请求额度或中断时，已保存的进度会保留。重新运行同一目录时，程序沿用未完成轮次的全量或增量模式，重新读取两类列表，并复用该轮已成功保存且仍匹配的记录。额度用尽时命令以非零状态退出。每次运行的额度需要覆盖两类列表的完整分页，并为剩余详情或复核留出请求数。
+
+### 限流与缺席标记
+
+归档同步收到 HTTP `429` 后立即停止，并在当前归档记录冷却时间。冷却依据服务端的 `Retry-After` 秒数或日期，缺少可用值时为 60 秒。重启后同一目录仍遵守该时间，可用 `archive status` 的 `cooldown_until` 确认何时继续。
+
+如果历史会话从两类列表中消失，程序会直接获取详情复核。一个完整轮次收到 `404` 或 `410` 的复核结果后，状态记为 `missing`。连续两个独立完成的轮次都取得证据后，状态记为 `tombstone`，表示会话持续不可见。历史版本保留在本地。会话重新出现且成功读取后恢复为 `present`。缺席证据仅在轮次完整结束时生效。
+
+### 归档状态和文件
+
+`archive status` 输出 `pending_round` 和 `conversations`。有冷却记录时也会输出 UTC 时间 `cooldown_until`。每个会话包含 `id`、`state`、`current_sha`、`missing_count` 和 `versions`。`state` 为 `present`、`missing`、`tombstone` 或 `imported`。每个版本记录包含原文哈希 `raw_sha256`、忽略 JSON 排版空白的内容哈希 `content_sha256`，以及来源 `source`（`live` 或 `import`）。
+
+归档目录的 `journal.jsonl` 记录轮次、状态及版本引用。可用 `current_sha` 在 `objects/<SHA>.json` 下找到当前版本，同一对象也可被多个版本记录引用。单条详情最多 128 MiB。
+
+归档和普通导出都包含明文对话。归档在 Linux 和 macOS 上创建权限为 `0700` 的目录和 `0600` 的文件，已有的归档目录和文件也必须为当前用户私有。Windows 上归档继承父目录的访问控制权限。
+
+## 排查问题
+
+| 现象 | 处理方式 |
+| --- | --- |
+| 找不到 `auth.json`、已使用 API Key 登录或凭证过期 | 检查上面的凭证目录和存储方式，运行 `codex login` 并选择 ChatGPT 登录。HTTP `401` 时，txcript 会尝试重新读取本地凭证并使用符合当前账号的新令牌。实时归档还要求同一用户和工作区。 |
+| `archive request budget ... exhausted` | 重新运行同一目录。若列表分页已耗尽额度，提高 `--max-requests`。 |
+| `archive cooldown until ...` | 查看 `archive status` 的 `cooldown_until`，到期后再同步该归档。 |
+| `archive is already in use` | 等待同一目录中的归档命令退出，再执行命令。 |
+| 归档目录权限过宽或路径为符号链接 | 使用当前用户的真实私有目录。已有目录及其中的归档文件也需满足权限要求。 |
+| `export` 报告跳过会话 | 单条详情返回 `404`、`410` 或超过 128 MiB 时会跳过，最终在标准错误报告数量和部分 UUID，并返回非零退出状态。 |
+
+临时网络故障、传输中断及 HTTP `408`、`500`、`502`、`503`、`504` 最多尝试三次。`list`、`view` 和 `export` 收到 `429` 时也按该规则重试。对于这些会重试的请求，若服务端要求等待超过 30 秒，命令会停止并提示等待时间。
+
+HTTP `403`、重定向和证书错误会立即返回。重复分页、JSON 结构变化或详情中的 UUID 异常也会停止相关操作。在线读取依赖 ChatGPT 的私有网页接口，服务端可能调整权限或响应。访问持续失败时，可申请官方数据导出，作为独立备份。 [ChatGPT 数据导出说明](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data)
+
+## 从源码构建和测试
+
+安装 Go 1.22 或更新版本。在项目目录运行。Linux 和 macOS 使用下列命令离线构建及验证。
 
 ```sh
 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off CGO_ENABLED=0 go build -o txcript .
 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test ./...
+GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go vet ./...
 ```
 
-直接构建的二进制会显示 `txcript dev`。Release 中的二进制显示对应的版本标签。
+Windows PowerShell 使用下列命令。
+
+```powershell
+$env:GOTOOLCHAIN = 'local'
+$env:GOPROXY = 'off'
+$env:GOSUMDB = 'off'
+$env:CGO_ENABLED = '0'
+go build -o txcript.exe .
+go test ./...
+go vet ./...
+```
+
+测试使用本地模拟服务和测试凭证。直接构建的二进制显示 `txcript dev`，Release 中的二进制显示对应版本标签。
 
 ## 发布新版本
 

@@ -4,38 +4,62 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+)
+
+const (
+	defaultArchiveMaxRequests     = 100
+	defaultArchiveRequestInterval = 2 * time.Second
 )
 
 func runArchive(ctx context.Context, args []string, stdout io.Writer, open func() (*chatClient, error)) error {
-	if len(args) == 0 || args[0] == "help" {
-		_, err := io.WriteString(stdout, usage)
-		return err
+	if len(args) == 0 || isHelpFlag(args[0]) {
+		return writeHelp(stdout, "archive")
 	}
-	validPaths := true
-	for i, arg := range args {
-		if arg == "--help" || arg == "-h" {
-			_, err := io.WriteString(stdout, usage)
+	if args[0] == "help" {
+		return writeHelp(stdout, append([]string{"archive"}, args[1:]...)...)
+	}
+	if requestsHelp(args[1:]) {
+		return writeHelp(stdout, "archive", args[0])
+	}
+	if args[0] == "sync" {
+		var opts archiveSyncOptions
+		flags := flag.NewFlagSet("archive sync", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		flags.BoolVar(&opts.incremental, "incremental", false, "reuse unchanged summaries")
+		flags.IntVar(&opts.maxRequests, "max-requests", defaultArchiveMaxRequests, "maximum HTTP attempts per run (0 for no limit)")
+		flags.DurationVar(&opts.interval, "request-interval", defaultArchiveRequestInterval, "minimum interval between HTTP attempts")
+		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		if i > 0 && (arg == "" || strings.HasPrefix(arg, "-")) {
+		if flags.NArg() != 1 || flags.Arg(0) == "" || strings.HasPrefix(flags.Arg(0), "-") {
+			return errors.New("usage: txcript archive sync [--incremental] [--max-requests N] [--request-interval DURATION] DIR")
+		}
+		if opts.maxRequests < 0 || opts.interval < 0 {
+			return errors.New("archive request budget and interval must be nonnegative")
+		}
+		client, err := open()
+		if err != nil {
+			return err
+		}
+		return syncArchiveWithOptions(ctx, client, flags.Arg(0), opts)
+	}
+
+	validPaths := true
+	for _, arg := range args[1:] {
+		if arg == "" || strings.HasPrefix(arg, "-") {
 			validPaths = false
+			break
 		}
 	}
 	if len(args) >= 2 && validPaths {
 		switch args[0] {
-		case "sync":
-			if len(args) == 2 {
-				client, err := open()
-				if err != nil {
-					return err
-				}
-				return syncArchive(ctx, client, args[1])
-			}
 		case "import":
 			if len(args) == 3 {
 				return importArchive(ctx, args[1], args[2])
@@ -46,7 +70,7 @@ func runArchive(ctx context.Context, args []string, stdout io.Writer, open func(
 			}
 		}
 	}
-	return errors.New("usage: txcript archive sync DIR | import DIR FILE | status DIR")
+	return errors.New("usage: txcript archive sync [OPTIONS] DIR | import DIR FILE | status DIR")
 }
 
 func importArchive(ctx context.Context, dir, path string) (err error) {
